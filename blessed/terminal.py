@@ -605,6 +605,7 @@ class Terminal(object):
         return -1, -1
 
     @contextlib.contextmanager
+    @contextlib.contextmanager
     def fullscreen(self):
         """
         Context manager that switches to secondary screen, restoring on exit.
