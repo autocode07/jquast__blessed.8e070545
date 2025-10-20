@@ -84,57 +84,6 @@ class Termcap(object):
 
         return 0
 
-    # pylint: disable=too-many-arguments
-    @classmethod
-    def build(cls, name, capability, attribute, nparams=0,
-              numeric=99, match_grouped=False, match_any=False,
-              match_optional=False):
-        r"""
-        Class factory builder for given capability definition.
-
-        :arg str name: Variable name given for this pattern.
-        :arg str capability: A unicode string representing a terminal
-            capability to build for. When ``nparams`` is non-zero, it
-            must be a callable unicode string (such as the result from
-            ``getattr(term, 'bold')``.
-        :arg attribute: The terminfo(5) capability name by which this
-            pattern is known.
-        :arg int nparams: number of positional arguments for callable.
-        :arg bool match_grouped: If the numeric pattern should be
-            grouped, ``(\d+)`` when ``True``, ``\d+`` default.
-        :arg bool match_any: When keyword argument ``nparams`` is given,
-            *any* numeric found in output is suitable for building as
-            pattern ``(\d+)``.  Otherwise, only the first matching value of
-            range *(numeric - 1)* through *(numeric + 1)* will be replaced by
-            pattern ``(\d+)`` in builder.
-        :arg bool match_optional: When ``True``, building of numeric patterns
-            containing ``(\d+)`` will be built as optional, ``(\d+)?``.
-        """
-        _numeric_regex = r'\d+'
-        if match_grouped:
-            _numeric_regex = r'(\d+)'
-        if match_optional:
-            _numeric_regex = r'(\d+)?'
-        numeric = 99 if numeric is None else numeric
-
-        # basic capability attribute, not used as a callable
-        if nparams == 0:
-            return cls(name, re.escape(capability), attribute)
-
-        # a callable capability accepting numeric argument
-        _outp = re.escape(capability(*(numeric,) * nparams))
-        if not match_any:
-            for num in range(numeric - 1, numeric + 2):
-                if str(num) in _outp:
-                    pattern = _outp.replace(str(num), _numeric_regex)
-                    return cls(name, pattern, attribute)
-
-        if match_grouped:
-            pattern = re.sub(r'(\d+)', lambda x: _numeric_regex, _outp)
-        else:
-            pattern = re.sub(r'\d+', lambda x: _numeric_regex, _outp)
-        return cls(name, pattern, attribute)
-
 
 class SequenceTextWrapper(textwrap.TextWrapper):
     """Docstring overridden."""
