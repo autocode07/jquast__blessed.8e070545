@@ -257,9 +257,9 @@ class Sequence(six.text_type):
         :arg sequence_text: A string that may contain sequences.
         :arg blessed.Terminal term: :class:`~.Terminal` instance.
         """
-        new = six.text_type.__new__(cls, sequence_text)
-        new._term = term
-        return new
+        new_str = six.text_type.__new__(cls, sequence_text)
+        new_str._term = term
+        return new_str
 
     def ljust(self, width, fillchar=u' '):
         """
@@ -271,9 +271,10 @@ class Sequence(six.text_type):
         :returns: String of ``text``, right-aligned by ``width``.
         :rtype: str
         """
-        rightside = fillchar * int(
-            (max(0.0, float(width - self.length()))) / float(len(fillchar)))
-        return u''.join((self, rightside))
+        padding_needed = width - self.length()
+        if padding_needed <= 0:
+            return six.text_type(self)
+        return six.text_type(self) + fillchar * padding_needed
 
     def rjust(self, width, fillchar=u' '):
         """
@@ -285,9 +286,10 @@ class Sequence(six.text_type):
         :returns: String of ``text``, right-aligned by ``width``.
         :rtype: str
         """
-        leftside = fillchar * int(
-            (max(0.0, float(width - self.length()))) / float(len(fillchar)))
-        return u''.join((leftside, self))
+        padding_needed = width - self.length()
+        if padding_needed <= 0:
+            return six.text_type(self)
+        return fillchar * padding_needed + six.text_type(self)
 
     def center(self, width, fillchar=u' '):
         """
@@ -299,49 +301,47 @@ class Sequence(six.text_type):
         :returns: String of ``text``, centered by ``width``.
         :rtype: str
         """
-        split = max(0.0, float(width) - self.length()) / 2
-        leftside = fillchar * int(
-            (max(0.0, math.floor(split))) / float(len(fillchar)))
-        rightside = fillchar * int(
-            (max(0.0, math.ceil(split))) / float(len(fillchar)))
-        return u''.join((leftside, self, rightside))
+        padding_needed = width - self.length()
+        if padding_needed <= 0:
+            return six.text_type(self)
+        left_padding = padding_needed // 2
+        right_padding = padding_needed - left_padding
+        return fillchar * left_padding + six.text_type(self) + fillchar * right_padding
 
     def length(self):
-        r"""
+        """
         Return the printable length of string containing sequences.
 
-        Strings containing ``term.left`` or ``\b`` will cause "overstrike",
-        but a length less than 0 is not ever returned. So ``_\b+`` is a
-        length of 1 (displays as ``+``), but ``\b`` alone is simply a
+        Strings containing ``term.left`` or ``\\b`` will cause "overstrike",
+        but a length less than 0 is not ever returned. So ``_\\b+`` is a
+        length of 1 (displays as ``+``), but ``\\b`` alone is simply a
         length of 0.
 
         Some characters may consume more than one cell, mainly those CJK
         Unified Ideographs (Chinese, Japanese, Korean) defined by Unicode
         as half or full-width characters.
         """
-        # because control characters may return -1, "clip" their length to 0.
-        clip = functools.partial(max, 0)
-        return sum(clip(wcwidth.wcwidth(w_char))
-                   for w_char in self.strip_seqs())
-
-    # we require ur"" for the docstring, but it is not supported by all
-    # python versions.
-    if length.__doc__ is not None:
-        length.__doc__ += (
-            u"""
-            For example:
-
-                >>> from blessed import Terminal
-                >>> from blessed.sequences import Sequence
-                >>> term = Terminal()
-                >>> msg = term.clear + term.red(u'コンニチハ'), term
-                >>> Sequence(msg).length()
-                10
-
-            .. note:: Although accounted for, strings containing sequences such
-               as ``term.clear`` will not give accurate returns, it is not
-               considered lengthy (a length of 0).
-            """)
+        length = 0
+        cursor_pos = 0
+        
+        for text, capability in iter_parse(self._term, six.text_type(self)):
+            if capability is None:
+                # Regular character - use wcwidth to get display width
+                for char in text:
+                    char_width = wcwidth.wcwidth(char)
+                    if char_width is None:
+                        # Control character, doesn't affect display length
+                        continue
+                    elif char_width >= 0:
+                        cursor_pos += char_width
+                    # char_width < 0 means combining character, doesn't add to position
+            else:
+                # Terminal capability - check if it affects cursor position
+                if capability.will_move:
+                    cursor_pos += capability.horizontal_distance(text)
+        
+        # Ensure we never return negative length
+        return max(0, cursor_pos)
 
     def strip(self, chars=None):
         """
@@ -350,7 +350,7 @@ class Sequence(six.text_type):
         :arg str chars: Remove characters in chars instead of whitespace.
         :rtype: str
         """
-        return self.strip_seqs().strip(chars)
+        return self.lstrip(chars).rstrip(chars)
 
     def lstrip(self, chars=None):
         """
@@ -359,7 +359,32 @@ class Sequence(six.text_type):
         :arg str chars: Remove characters in chars instead of whitespace.
         :rtype: str
         """
-        return self.strip_seqs().lstrip(chars)
+        result = []
+        found_non_strip = False
+        
+        for text, capability in iter_parse(self._term, six.text_type(self)):
+            if capability is not None:
+                # Always keep sequences
+                result.append(text)
+            else:
+                if not found_non_strip:
+                    # Strip leading characters
+                    stripped = text.lstrip(chars)
+                    if stripped:
+                        found_non_strip = True
+                        result.append(stripped)
+                    elif text != stripped:
+                        # Something was stripped, so we found strippable chars
+                        pass
+                    else:
+                        # Nothing was stripped and nothing left
+                        result.append(text)
+                        if text:
+                            found_non_strip = True
+                else:
+                    result.append(text)
+        
+        return u''.join(result)
 
     def rstrip(self, chars=None):
         """
@@ -368,7 +393,37 @@ class Sequence(six.text_type):
         :arg str chars: Remove characters in chars instead of whitespace.
         :rtype: str
         """
-        return self.strip_seqs().rstrip(chars)
+        parts = []
+        for text, capability in iter_parse(self._term, six.text_type(self)):
+            parts.append((text, capability))
+        
+        # Process from right to left
+        result = []
+        found_non_strip = False
+        
+        for text, capability in reversed(parts):
+            if capability is not None:
+                # Always keep sequences
+                result.insert(0, text)
+            else:
+                if not found_non_strip:
+                    # Strip trailing characters
+                    stripped = text.rstrip(chars)
+                    if stripped:
+                        found_non_strip = True
+                        result.insert(0, stripped)
+                    elif text != stripped:
+                        # Something was stripped
+                        pass
+                    else:
+                        # Nothing was stripped and nothing left
+                        result.insert(0, text)
+                        if text:
+                            found_non_strip = True
+                else:
+                    result.insert(0, text)
+        
+        return u''.join(result)
 
     def strip_seqs(self):
         """
@@ -376,8 +431,11 @@ class Sequence(six.text_type):
 
         :rtype: str
         """
-        gen = iter_parse(self._term, self.padd())
-        return u''.join(text for text, cap in gen if not cap)
+        result = []
+        for text, capability in iter_parse(self._term, six.text_type(self)):
+            if capability is None:
+                result.append(text)
+        return u''.join(result)
 
     def padd(self):
         """
@@ -385,20 +443,17 @@ class Sequence(six.text_type):
 
         :rtype: str
         """
-        outp = ''
-        for text, cap in iter_parse(self._term, self):
-            if not cap:
-                outp += text
-                continue
-
-            value = cap.horizontal_distance(text)
-            if value > 0:
-                outp += ' ' * value
-            elif value < 0:
-                outp = outp[:value]
-            else:
-                outp += text
-        return outp
+        result = []
+        for text, capability in iter_parse(self._term, six.text_type(self)):
+            if capability is None:
+                result.append(text)
+            elif capability.will_move:
+                distance = capability.horizontal_distance(text)
+                if distance > 0:
+                    result.append(u' ' * distance)
+                # Negative or zero movement is ignored (can't "padd" backwards)
+            # Non-movement sequences are stripped out
+        return u''.join(result)
 
 
 def iter_parse(term, text):
