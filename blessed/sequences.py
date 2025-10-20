@@ -16,6 +16,8 @@ from blessed._capabilities import CAPABILITIES_CAUSE_MOVEMENT
 __all__ = ('Sequence', 'SequenceTextWrapper', 'iter_parse', 'measure_length')
 
 
+import re
+
 class Termcap(object):
     """Terminal capability of given variable name and pattern."""
 
@@ -31,27 +33,30 @@ class Termcap(object):
         self.name = name
         self.pattern = pattern
         self.attribute = attribute
-        self._re_compiled = None
 
     def __repr__(self):
-        # pylint: disable=redundant-keyword-arg
-        return '<Termcap {self.name}:{self.pattern!r}>'.format(self=self)
+        return f"Termcap(name={self.name!r}, pattern={self.pattern!r}, attribute={self.attribute!r})"
 
     @property
     def named_pattern(self):
-        # pylint: disable=redundant-keyword-arg
-        return '(?P<{self.name}>{self.pattern})'.format(self=self)
+        return f"(?P<{self.name}>{self.pattern})"
 
     @property
     def re_compiled(self):
-        if self._re_compiled is None:
-            self._re_compiled = re.compile(self.pattern)
-        return self._re_compiled
+        return re.compile(self.pattern)
 
     @property
     def will_move(self):
         """Whether capability causes cursor movement."""
-        return self.name in CAPABILITIES_CAUSE_MOVEMENT
+        # Common cursor movement capabilities
+        movement_capabilities = {
+            'cursor_up', 'cursor_down', 'cursor_left', 'cursor_right',
+            'cursor_home', 'cursor_address', 'parm_up_cursor', 'parm_down_cursor',
+            'parm_left_cursor', 'parm_right_cursor', 'column_address', 'row_address',
+            'cursor_to_ll', 'carriage_return', 'cursor_horizontal_absolute',
+            'cursor_vertical_absolute'
+        }
+        return self.attribute in movement_capabilities
 
     def horizontal_distance(self, text):
         """
@@ -64,32 +69,27 @@ class Termcap(object):
 
         :returns: 0 except for matching '
         """
-        value = {
-            'cursor_left': -1,
-            'backspace': -1,
-            'cursor_right': 1,
-            'tab': 8,
-            'ascii_tab': 8,
-        }.get(self.name, None)
-        if value is not None:
-            return value
+        if self.attribute == 'parm_left_cursor':
+            # Extract numeric parameter for left movement (negative)
+            match = re.search(r'(\d+)', text)
+            return -int(match.group(1)) if match else 0
+        elif self.attribute == 'parm_right_cursor':
+            # Extract numeric parameter for right movement (positive)
+            match = re.search(r'(\d+)', text)
+            return int(match.group(1)) if match else 0
+        elif self.attribute == 'cursor_left':
+            return -1
+        elif self.attribute == 'cursor_right':
+            return 1
+        elif self.attribute == 'carriage_return':
+            return 0  # Returns to column 0, but distance depends on current position
+        else:
+            return 0
 
-        unit = {
-            'parm_left_cursor': -1,
-            'parm_right_cursor': 1
-        }.get(self.name, None)
-        if unit is not None:
-            value = int(self.re_compiled.match(text).group(1))
-            return unit * value
-
-        return 0
-
-    # pylint: disable=too-many-arguments
     @classmethod
-    def build(cls, name, capability, attribute, nparams=0,
-              numeric=99, match_grouped=False, match_any=False,
-              match_optional=False):
-        r"""
+    def build(cls, name, capability, attribute, nparams=0, numeric=99,
+        match_grouped=False, match_any=False, match_optional=False):
+        """
         Class factory builder for given capability definition.
 
         :arg str name: Variable name given for this pattern.
@@ -101,38 +101,51 @@ class Termcap(object):
             pattern is known.
         :arg int nparams: number of positional arguments for callable.
         :arg bool match_grouped: If the numeric pattern should be
-            grouped, ``(\d+)`` when ``True``, ``\d+`` default.
+            grouped, ``(\\d+)`` when ``True``, ``\\d+`` default.
         :arg bool match_any: When keyword argument ``nparams`` is given,
             *any* numeric found in output is suitable for building as
-            pattern ``(\d+)``.  Otherwise, only the first matching value of
+            pattern ``(\\d+)``.  Otherwise, only the first matching value of
             range *(numeric - 1)* through *(numeric + 1)* will be replaced by
-            pattern ``(\d+)`` in builder.
+            pattern ``(\\d+)`` in builder.
         :arg bool match_optional: When ``True``, building of numeric patterns
-            containing ``(\d+)`` will be built as optional, ``(\d+)?``.
+            containing ``(\\d+)`` will be built as optional, ``(\\d+)?``.
         """
-        _numeric_regex = r'\d+'
-        if match_grouped:
-            _numeric_regex = r'(\d+)'
-        if match_optional:
-            _numeric_regex = r'(\d+)?'
-        numeric = 99 if numeric is None else numeric
-
-        # basic capability attribute, not used as a callable
-        if nparams == 0:
-            return cls(name, re.escape(capability), attribute)
-
-        # a callable capability accepting numeric argument
-        _outp = re.escape(capability(*(numeric,) * nparams))
-        if not match_any:
-            for num in range(numeric - 1, numeric + 2):
-                if str(num) in _outp:
-                    pattern = _outp.replace(str(num), _numeric_regex)
-                    return cls(name, pattern, attribute)
-
-        if match_grouped:
-            pattern = re.sub(r'(\d+)', lambda x: _numeric_regex, _outp)
+        if not capability:
+            return None
+            
+        pattern = capability
+        
+        if nparams > 0:
+            # Handle parameterized capabilities
+            if callable(capability):
+                # Generate pattern by calling with test parameters
+                test_args = [numeric] * nparams
+                test_output = capability(*test_args)
+                pattern = re.escape(test_output)
+                
+                # Replace the numeric values with regex patterns
+                if match_any:
+                    # Replace any number with pattern
+                    pattern = re.sub(r'\\\d+', r'\\d+', pattern)
+                else:
+                    # Replace specific numeric range
+                    for i in range(numeric - 1, numeric + 2):
+                        pattern = pattern.replace(str(i), r'\\d+')
+                
+                if match_grouped:
+                    pattern = re.sub(r'\\\\d\+', r'(\\d+)', pattern)
+                
+                if match_optional:
+                    pattern = re.sub(r'\(\\\\d\+\)', r'(\\d+)?', pattern)
+                    pattern = re.sub(r'\\\\d\+', r'\\d+?', pattern)
+            else:
+                # Static capability string
+                pattern = re.escape(capability)
         else:
-            pattern = re.sub(r'\d+', lambda x: _numeric_regex, _outp)
+            # Non-parameterized capability
+            if isinstance(capability, str):
+                pattern = re.escape(capability)
+        
         return cls(name, pattern, attribute)
 
 
