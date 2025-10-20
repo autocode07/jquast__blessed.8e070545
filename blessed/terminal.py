@@ -630,6 +630,7 @@ class Terminal(object):
             self.stream.flush()
 
     @contextlib.contextmanager
+    @contextlib.contextmanager
     def hidden_cursor(self):
         """
         Context manager that hides the cursor, setting visibility on exit.
