@@ -76,7 +76,7 @@ else:
 _CUR_TERM = None  # See comments at end of file
 
 
-class Terminal(object):
+class Terminal():
     """
     An abstraction for color, style, positioning, and input in the terminal.
 
